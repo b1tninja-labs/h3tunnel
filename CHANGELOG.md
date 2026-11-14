@@ -9,6 +9,10 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 - Breaking: `proxy.plan_target` and `proxy.ProxySession` refuse special-use destinations by default
   (`destination.DEFAULT_POLICY`, RFC 9298 sec. 7) and raise `destination.DestinationProhibited`;
   pass `policy=destination.OPEN_POLICY` or a `DestinationPolicy(allow=...)` to relax.
+- Round-18 review E finding 2: a caller's `DestinationPolicy(deny=...)` now also denies the
+  IPv4-mapped, NAT64 and 6to4 forms of a denied IPv4 address (it used to judge only the literal
+  address); the default list gains `fec0::/10` (RFC 3879) and `3fff::/20` (RFC 9637), so a
+  destination in either is refused unless `allow` names it or `OPEN_POLICY` is used.
 - `ip_datagram.check_source`, `ip_datagram.packet_source` and `connect_ip.assigned_networks`:
   source address validation for CONNECT-IP (RFC 9484 sec. 11, BCP 38).
 

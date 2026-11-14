@@ -16,6 +16,10 @@ is a policy default a caller can relax; the RFC says "such as" and leaves the li
   repository, so ``2001::/23`` stays whole, as RFC 6890 footnote [1] has it ("Not usable unless by
   virtue of a more specific reservation"). A deployment that needs one of those relaxes it with
   ``allow``.
+* ``fec0::/10``, the deprecated site-local prefix (RFC 3879 sec. 4: its special behaviour "MUST no
+  longer be supported" and the prefix "MUST NOT be reassigned"), and ``3fff::/20``, the second
+  documentation prefix (RFC 9637 sec. 6; sec. 4 there: documentation prefixes "MUST NOT be used for
+  actual traffic"). Neither is in RFC 6890. Both were read from the RFC text on 2026-11-14.
 * Multicast: ``224.0.0.0/4`` (RFC 5771 sec. 3, the table runs 224.0.0.0 to 239.255.255.255) and
   ``ff00::/8`` (RFC 4291 sec. 2.7).
 * ``64:ff9b:1::/48``, local-use translation (RFC 8215), and ``::/96``, the deprecated IPv4-compatible
@@ -90,7 +94,9 @@ IPV6_SPECIAL_USE: tuple[tuple[str, str, str], ...] = (
     ("2001:10::/28", "ORCHID", "RFC 6890 Table 26"),
     ("fc00::/7", "unique-local", "RFC 6890 Table 28"),
     ("fe80::/10", "link-scoped unicast", "RFC 6890 Table 29"),
+    ("fec0::/10", "site-local unicast, deprecated", "RFC 3879 sec. 4"),
     ("ff00::/8", "multicast", "RFC 4291 sec. 2.7"),
+    ("3fff::/20", "documentation", "RFC 9637 sec. 6"),
 )
 _V4 = tuple((ipaddress.IPv4Network(p), f"{n} ({s})") for p, n, s in IPV4_SPECIAL_USE)
 _V6 = tuple((ipaddress.IPv6Network(p), f"{n} ({s})") for p, n, s in IPV6_SPECIAL_USE)
@@ -199,9 +205,17 @@ class DestinationPolicy:
             and inner in self._own
         ):
             return "the proxy's own address (RFC 9298 sec. 7)"
+        # a caller's deny list sees the IPv4 address inside a mapped, NAT64 or 6to4 form too, as the
+        # built-in list and `own` do (round-18 review E finding 2)
+        judged: list[IPAddress] = [parsed]
+        if isinstance(parsed, ipaddress.IPv6Address):
+            embedded = _embedded_v4(parsed)
+            if embedded is not None:
+                judged.append(embedded)
         for network in self._deny:
-            if parsed.version == network.version and parsed in network:
-                return f"denied network {network}"
+            for candidate in judged:
+                if candidate.version == network.version and candidate in network:
+                    return f"denied network {network}"
         if not self.deny_special_use:
             return None
         reason = self._special_use(parsed)
