@@ -11,6 +11,11 @@ Each rule is pinned by a test in ``tests/test_proxy_rules.py``.
   sec. 2.3.2 and sec. 2.3.1: ``dns_error`` with 502, ``dns_timeout`` with 504, the recommended
   status codes). An address the operator prohibits is rejected the same way
   (:func:`reject_prohibited`, ``destination_ip_prohibited``, 502).
+* **Destination policy** (RFC 9298 sec. 7): :func:`plan_target` and :class:`ProxySession` refuse
+  localhost, link-local, multicast, broadcast, private and the other special-use ranges by default
+  (:mod:`h3tunnel.destination`, which lists them with their tables) and raise
+  :class:`~h3tunnel.destination.DestinationProhibited`, whose ``rejection`` is the 502. A caller
+  relaxes it with a :class:`~h3tunnel.destination.DestinationPolicy`.
 * **Source validation** (para 4): with a non-connected socket the proxy MUST check the source
   address and port of every received packet against the request, and MUST discard the rest.
   :meth:`ProxySession.on_target_packet`. An IPv4-mapped IPv6 source (``::ffff:a.b.c.d``) is
@@ -35,6 +40,7 @@ import ipaddress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .destination import DEFAULT_POLICY, DestinationPolicy
 from .limits import MAX_UDP_PAYLOAD
 
 if TYPE_CHECKING:
@@ -179,12 +185,18 @@ def reject_prohibited(identity: str) -> Rejection:
     return Rejection(502, proxy_status(identity, "destination_ip_prohibited"))
 
 
-def plan_target(target_host: str, target_port: int) -> Target | NeedResolution:
+def plan_target(
+    target_host: str, target_port: int, *, policy: DestinationPolicy | None = None
+) -> Target | NeedResolution:
     """Decide whether the request can be answered now or only after a name lookup.
 
-    An IP literal is a :class:`Target` at once. A name is a :class:`NeedResolution`: the caller
-    resolves it, picks an address, and builds a :class:`Target` from it (sec. 3.1 para 3). The
-    variables are those of ``connect_udp.validate_target``, already percent-decoded.
+    An IP literal is a :class:`Target` at once, unless ``policy`` (default
+    :data:`~h3tunnel.destination.DEFAULT_POLICY`) refuses it: then
+    :class:`~h3tunnel.destination.DestinationProhibited` (RFC 9298 sec. 7). A name is a
+    :class:`NeedResolution`: the caller resolves it, passes the answers through
+    ``policy.filter``, picks an address, and builds a :class:`Target` from it (sec. 3.1 para 3);
+    :class:`ProxySession` checks the target again. The variables are those of
+    ``connect_udp.validate_target``, already percent-decoded.
     """
     if not target_host:
         raise ValueError("target_host must not be empty")
@@ -194,6 +206,7 @@ def plan_target(target_host: str, target_port: int) -> Target | NeedResolution:
         address = ipaddress.ip_address(target_host)
     except ValueError:
         return NeedResolution(target_host, target_port)
+    (policy or DEFAULT_POLICY).check(address)
     return Target(str(address), target_port)
 
 
@@ -210,7 +223,8 @@ class ProxySession:
     ``connected`` says the socket is a connected UDP socket, so the kernel already filters by
     5-tuple and the proxy need not (sec. 3.1 para 4); by default it is not and every packet is
     checked. ``path_mtu`` is the IP MTU toward the target, and a datagram too big for it is
-    dropped. Time is the ``now`` the caller passes.
+    dropped. Time is the ``now`` the caller passes. ``policy`` is the destination policy (default
+    :data:`~h3tunnel.destination.DEFAULT_POLICY`): the target is checked at construction.
     """
 
     def __init__(
@@ -222,7 +236,11 @@ class ProxySession:
         connected: bool = False,
         idle_timeout: float = MIN_IDLE_SECONDS,
         allow_short_idle: bool = False,
+        policy: DestinationPolicy | None = None,
     ) -> None:
+        # RFC 9298 sec. 7: whatever resolved to this target, it is checked here too, so a name
+        # that resolves to 127.0.0.1 cannot reach a socket (DestinationProhibited).
+        (policy or DEFAULT_POLICY).check(target.address)
         if idle_timeout < MIN_IDLE_SECONDS and not allow_short_idle:
             raise ValueError(
                 "an idle period under two minutes needs allow_short_idle=True "

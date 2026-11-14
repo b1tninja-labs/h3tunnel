@@ -24,11 +24,19 @@ Policy decisions, each pinned by a test in ``tests/test_connect_ip_datagram.py``
   packet goes into an HTTP Datagram. It returns ``None`` when the result would be zero (the packet is
   not forwarded); an IPv4 header checksum is updated.
 * :func:`check_ipv6_link_mtu` is sec. 7.2 para 6 and 8: at least 1280 octets, otherwise abort.
+* :func:`check_source` is source address validation (sec. 7.2 para 2 names it as a local policy
+  check, and sec. 11 says endpoints that know their peer may only send from a given prefix, for
+  example from ADDRESS_ASSIGN, "MUST follow the recommendations from [BCP38]"). It answers whether
+  a packet's source address lies in the prefixes the sender was assigned; a packet that cannot be
+  read, or any packet when nothing was assigned, is refused. Dropping is a forwarding error and not
+  a protocol violation (sec. 7.2 para 2), so it is a ``False``, never an exception.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import struct
+from collections.abc import Iterable
 
 from .httpdatagram import decode_datagram, encode_datagram
 
@@ -36,11 +44,13 @@ __all__ = [
     "EXTENSION_HEADERS",
     "MIN_IPV6_LINK_MTU",
     "check_ipv6_link_mtu",
+    "check_source",
     "decode_ip_datagram",
     "decrement_hop_limit",
     "encode_ip_datagram",
     "ip_version",
     "outermost_protocol",
+    "packet_source",
 ]
 
 MIN_IPV6_LINK_MTU = 1280  # RFC 9484 sec. 7.2 para 6
@@ -140,6 +150,38 @@ def decrement_hop_limit(packet: bytes) -> bytes | None:
         header[10:12] = struct.pack(">H", ~total & 0xFFFF)
         return bytes(header) + packet[header_length:]
     raise ValueError("not an IP packet")
+
+
+def packet_source(packet: bytes) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """The source address of an IP packet, or ``None`` when the header cannot be read.
+
+    IPv4 needs an IHL of at least 5 and the whole header present; IPv6 the 40-octet fixed header.
+    Nothing else about the packet is checked.
+    """
+    version = ip_version(packet)
+    if version == 4:
+        header_length = (packet[0] & 0x0F) * 4
+        if header_length < 20 or len(packet) < header_length:
+            return None
+        return ipaddress.IPv4Address(packet[12:16])
+    if version == 6 and len(packet) >= _IPV6_FIXED:
+        return ipaddress.IPv6Address(packet[8:24])
+    return None
+
+
+def check_source(
+    packet: bytes, allowed: Iterable[ipaddress.IPv4Network | ipaddress.IPv6Network]
+) -> bool:
+    """True only when the packet's source address is inside one of the ``allowed`` prefixes.
+
+    ``allowed`` is what the sender was assigned (:func:`h3tunnel.connect_ip.assigned_networks`, or
+    prefixes configured out of band); with none, nothing is allowed. An IPv4-mapped IPv6 source
+    does not match an IPv4 prefix: the version in the packet header decides.
+    """
+    source = packet_source(packet)
+    if source is None:
+        return False
+    return any(source.version == net.version and source in net for net in allowed)
 
 
 def check_ipv6_link_mtu(datagram_payload_capacity: int) -> None:

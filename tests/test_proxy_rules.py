@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from h3tunnel import proxy
+from h3tunnel.destination import OPEN_POLICY
 from h3tunnel.proxy import (
     CloseStream,
     Discard,
@@ -18,9 +19,13 @@ from h3tunnel.proxy import (
 def test_a_name_must_be_resolved_before_the_reply_and_a_literal_need_not():
     # RFC 9298 sec. 3.1 para 3
     assert proxy.plan_target("example.com", 443) == NeedResolution("example.com", 443)
-    assert proxy.plan_target("192.0.2.7", 53) == Target("192.0.2.7", 53)
-    assert proxy.plan_target("2001:db8::1", 53) == Target("2001:db8::1", 53)
-    assert proxy.plan_target("2001:0DB8:0:0:0:0:0:1", 53) == Target("2001:db8::1", 53)
+    # documentation addresses are special-use and refused by default (tests/test_destination.py);
+    # these rules are about the plan, so they run with the open policy
+    plan = proxy.plan_target
+    assert plan("192.0.2.7", 53, policy=OPEN_POLICY) == Target("192.0.2.7", 53)
+    assert plan("2001:db8::1", 53, policy=OPEN_POLICY) == Target("2001:db8::1", 53)
+    assert plan("2001:0DB8:0:0:0:0:0:1", 53, policy=OPEN_POLICY) == Target("2001:db8::1", 53)
+    assert plan("93.184.216.34", 53) == Target("93.184.216.34", 53)
     for host, port in (("", 1), ("example.com", 0), ("example.com", 65536), ("example.com", True)):
         with pytest.raises(ValueError, match="target_"):
             proxy.plan_target(host, port)
@@ -71,7 +76,7 @@ def test_proxy_status_serialisation():
 
 
 def session(**options):
-    return ProxySession(Target("192.0.2.7", 53), now=0.0, **options)
+    return ProxySession(Target("192.0.2.7", 53), now=0.0, policy=OPEN_POLICY, **options)
 
 
 def test_source_validation_discards_packets_that_do_not_match_the_request():
@@ -86,7 +91,7 @@ def test_source_validation_discards_packets_that_do_not_match_the_request():
     # a connected socket lets the kernel filter, so the proxy does not
     kernel = session(connected=True)
     assert kernel.on_target_packet("198.51.100.1", 99, b"x", 1.0) == Forward(b"x")
-    v6 = ProxySession(Target("2001:db8::7", 53), now=0.0)
+    v6 = ProxySession(Target("2001:db8::7", 53), now=0.0, policy=OPEN_POLICY)
     assert v6.on_target_packet("2001:DB8:0:0:0:0:0:7", 53, b"y", 1.0) == Forward(b"y")
 
 
@@ -98,13 +103,13 @@ def test_oversize_datagrams_are_dropped_not_fragmented():
     assert v4.on_client_datagram(bytes(1252), 1.0) == Forward(bytes(1252))
     assert isinstance(v4.on_client_datagram(bytes(1253), 1.0), Discard)
     assert v4.dropped_oversize == 1
-    v6 = ProxySession(Target("2001:db8::7", 53), now=0.0, path_mtu=1500)
+    v6 = ProxySession(Target("2001:db8::7", 53), now=0.0, path_mtu=1500, policy=OPEN_POLICY)
     assert v6.max_payload == 1452
     assert not v6.set_df
-    jumbo = ProxySession(Target("192.0.2.7", 53), now=0.0, path_mtu=1_000_000)
+    jumbo = ProxySession(Target("192.0.2.7", 53), now=0.0, path_mtu=1_000_000, policy=OPEN_POLICY)
     assert jumbo.max_payload == 65527  # never above the payload cap of sec. 5 para 6
     with pytest.raises(ValueError, match="smallest"):
-        ProxySession(Target("192.0.2.7", 53), now=0.0, path_mtu=10)
+        ProxySession(Target("192.0.2.7", 53), now=0.0, path_mtu=10, policy=OPEN_POLICY)
 
 
 def test_idle_close_floor_and_socket_errors():
@@ -141,7 +146,7 @@ def test_proxy_rules():
     # the umbrella row: one stream from request to idle close
     plan = proxy.plan_target("example.com", 53)
     assert isinstance(plan, NeedResolution)  # resolve first, then answer
-    proxied = ProxySession(Target("192.0.2.7", 53), now=0.0)
+    proxied = ProxySession(Target("192.0.2.7", 53), now=0.0, policy=OPEN_POLICY)
     assert proxied.on_client_datagram(b"query", 0.5) == Forward(b"query")
     assert proxied.on_target_packet("192.0.2.7", 53, b"reply", 0.6) == Forward(b"reply")
     assert isinstance(proxied.on_target_packet("203.0.113.9", 53, b"spoof", 0.7), Discard)

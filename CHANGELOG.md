@@ -4,6 +4,14 @@ The format follows Keep a Changelog, and this project adheres to Semantic Versio
 
 ## Unreleased
 
+### Changed (security, round-16 review D1 finding 2)
+
+- Breaking: `proxy.plan_target` and `proxy.ProxySession` refuse special-use destinations by default
+  (`destination.DEFAULT_POLICY`, RFC 9298 sec. 7) and raise `destination.DestinationProhibited`;
+  pass `policy=destination.OPEN_POLICY` or a `DestinationPolicy(allow=...)` to relax.
+- `ip_datagram.check_source`, `ip_datagram.packet_source` and `connect_ip.assigned_networks`:
+  source address validation for CONNECT-IP (RFC 9484 sec. 11, BCP 38).
+
 ### Added
 
 - `varint`: QUIC variable-length integers against the vectors of RFC 9000 Appendix A.1.

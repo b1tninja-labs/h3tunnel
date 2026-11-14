@@ -29,6 +29,7 @@ __all__ = [
     "ROUTE_ADVERTISEMENT",
     "AddressEntry",
     "RouteRange",
+    "assigned_networks",
     "decode_address_assign",
     "decode_address_request",
     "decode_route_advertisement",
@@ -137,6 +138,29 @@ class AddressEntry:
     request_id: int
     address: IPAddress
     prefix_len: int
+
+
+def assigned_networks(
+    entries: Iterable[AddressEntry],
+) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """The source prefixes an ADDRESS_ASSIGN capsule's receiver may use (RFC 9484 sec. 4.7.1).
+
+    "Any of these addresses can be used as the source address on IP packets originated by the
+    receiver of this capsule", and a prefix shorter than the address allows every address inside
+    it. Every capsule carries the full list, so pass the entries of the latest capsule: an address
+    absent from it has been removed. Feed the result to
+    :func:`h3tunnel.ip_datagram.check_source` (RFC 9484 sec. 11, BCP 38). A prefix with bits set
+    below its length is the capsule's own error (the decoder refuses it) and raises ``ValueError``.
+    """
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for entry in entries:
+        try:
+            networks.append(ipaddress.ip_network((entry.address, entry.prefix_len), strict=True))
+        except ValueError as error:
+            raise ValueError(
+                f"assigned address {entry.address}/{entry.prefix_len} is not a valid prefix"
+            ) from error
+    return networks
 
 
 @dataclass(frozen=True)
